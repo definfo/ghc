@@ -9,7 +9,6 @@ import Expression
 import Flavour
 import Hadrian.Haskell.Cabal.Type (packageDependencies)
 import Hadrian.Oracles.Cabal (readPackageData)
-import Hadrian.Oracles.Path (fixAbsolutePathOnWindows)
 import Oracles.Setting
 import Oracles.TestSettings
 import Oracles.Flag
@@ -24,6 +23,7 @@ import qualified System.Directory as IO
 
 import GHC.Toolchain as Toolchain
 import GHC.Toolchain.Program as Toolchain
+import Hadrian.Oracles.Path
 
 checkPprProgPath, checkPprSourcePath :: FilePath
 checkPprProgPath = "test/bin/check-ppr" <.> exe
@@ -219,58 +219,108 @@ testRules = do
 
         makePath        <- builderPath $ Make ""
         top             <- topDirectory
-        ghcFlags        <- runTestGhcFlags
+        ghcFlags        <- runTestGhcFlags stg
         let ghciFlags = ghcFlags ++ unwords
               [ "--interactive", "-v0", "-ignore-dot-ghci"
               , "-fno-ghci-history", "-fprint-error-index-links=never"
               ]
-        ccPath          <- queryTargetTarget (Toolchain.prgPath . Toolchain.ccProgram . Toolchain.tgtCCompiler)
-        ccFlags         <- queryTargetTarget (unwords . Toolchain.prgFlags . Toolchain.ccProgram . Toolchain.tgtCCompiler)
+        -- MP: TODO wrong, should use the ccPath and ccFlags from the bindist we are testing.
+        ccPath          <- queryTargetTarget stg (Toolchain.prgPath . Toolchain.ccProgram . Toolchain.tgtCCompiler)
+        ccFlags         <- queryTargetTarget stg (unwords . Toolchain.prgFlags . Toolchain.ccProgram . Toolchain.tgtCCompiler)
 
         pythonPath      <- builderPath Python
 
         -- Set environment variables for test's Makefile.
-        -- TODO: Ideally we would define all those env vars in 'env', so that
-        --       Shake can keep track of them, but it is not as easy as it seems
-        --       to get that to work.
-        liftIO $ do
-            -- Many of those env vars are used by Makefiles in the
-            -- test infrastructure, or from tests or their
-            -- Makefiles.
-            setEnv "MAKE" makePath
-            setEnv "PYTHON" pythonPath
-            setEnv "TEST_HC" ghcPath
-            setEnv "TEST_HC_OPTS" ghcFlags
-            setEnv "TEST_HC_OPTS_INTERACTIVE" ghciFlags
-            setEnv "TEST_CC" ccPath
-            setEnv "TEST_CC_OPTS" ccFlags
-
-            when cross $ do
-              setEnv "GHC_PKG"   prog_ghc_pkg
-              setEnv "HSC2HS"    prog_hsc2hs
-              setEnv "HP2PS_ABS" prog_hp2ps
-              setEnv "HPC"       prog_hpc
-              setEnv "HADDOCK"   prog_haddock
-              setEnv "RUNGHC"    prog_runghc
-
-            setEnv "CHECK_PPR" (top -/- root -/- checkPprProgPath)
-            setEnv "CHECK_EXACT" (top -/- root -/- checkExactProgPath)
-            setEnv "DUMP_DECLS" (top -/- root -/- dumpDeclsProgPath)
-            setEnv "COUNT_DEPS" (top -/- root -/- countDepsProgPath)
-            setEnv "LINT_NOTES" (top -/- root -/- noteLinterProgPath)
-            setEnv "LINT_CODES" (top -/- root -/- codeLinterProgPath)
-            setEnv "LINT_WHITESPACE" (top -/- root -/- whitespaceLinterProgPath)
-
-            -- This lets us bypass the need to generate a config
-            -- through Make, which happens in testsuite/mk/boilerplate.mk
-            -- which is in turn included by all test 'Makefile's.
-            setEnv "ghc_config_mk" (top -/- root -/- ghcConfigPath)
-
+        env <- testEnv stg
 
         -- Execute the test target.
         -- We override the verbosity setting to make sure the user can see
         -- the test output: https://gitlab.haskell.org/ghc/ghc/issues/15951.
-        withVerbosity Diagnostic $ buildWithCmdOptions [] $ test_target RunTest
+        withVerbosity Diagnostic $ buildWithCmdOptions [AddEnv k v | (k,v) <- env] $ test_target RunTest
+
+testEnv :: Stage -> Action [(String, String)]
+testEnv stg = do
+
+    testGhc <- testCompiler <$> userSetting defaultTestArgs
+
+    cross <- getTestCross testGhc
+
+    prog_ghc_pkg     <- getTestExePath testGhc ghcPkg
+    prog_hsc2hs      <- getTestExePath testGhc hsc2hs
+    prog_hp2ps       <- getTestExePath testGhc hp2ps
+    prog_haddock     <- getTestExePath testGhc haddock
+    prog_hpc         <- getTestExePath testGhc hpc
+    prog_runghc      <- getTestExePath testGhc runGhc
+    makePath        <- builderPath $ Make ""
+
+    root <- buildRoot
+    args <- userSetting defaultTestArgs
+    let testCompilerArg = testCompiler args
+    ghcPath <- getCompilerPath testCompilerArg
+
+    top             <- topDirectory
+    pythonPath      <- builderPath Python
+    -- MP: TODO wrong, should use the ccPath and ccFlags from the bindist we are testing.
+    ccPath          <- queryTargetTarget stg (Toolchain.prgPath . Toolchain.ccProgram . Toolchain.tgtCCompiler)
+    ccFlags         <- queryTargetTarget stg (unwords . Toolchain.prgFlags . Toolchain.ccProgram . Toolchain.tgtCCompiler)
+    ghcFlags        <- runTestGhcFlags stg
+    let ghciFlags = ghcFlags ++ unwords
+          [ "--interactive", "-v0", "-ignore-dot-ghci"
+          , "-fno-ghci-history", "-fprint-error-index-links=never"
+          ]
+
+    -- Many of those env vars are used by Makefiles in the
+    -- test infrastructure, or from tests or their
+    -- Makefiles.
+    return $
+      [ "MAKE" .= makePath
+      , "PYTHON" .= pythonPath
+      , "TEST_HC" .= ghcPath
+      , "TEST_HC_OPTS" .= ghcFlags
+      , "TEST_HC_OPTS_INTERACTIVE" .= ghciFlags
+      , "TEST_CC" .= ccPath
+      , "TEST_CC_OPTS" .= ccFlags
+      , "CHECK_PPR" .= (top -/- root -/- checkPprProgPath)
+      , "CHECK_EXACT" .= (top -/- root -/- checkExactProgPath)
+      , "DUMP_DECLS" .= (top -/- root -/- dumpDeclsProgPath)
+      , "COUNT_DEPS" .= (top -/- root -/- countDepsProgPath)
+      , "LINT_NOTES" .= (top -/- root -/- noteLinterProgPath)
+      , "LINT_CODES" .= (top -/- root -/- codeLinterProgPath)
+      , "LINT_WHITESPACE" .= (top -/- root -/- whitespaceLinterProgPath)
+      -- This lets us bypass the need to generate a config
+      -- through Make, which happens in testsuite/mk/boilerplate.mk
+      -- which is in turn included by all test 'Makefile's.
+      , "ghc_config_mk" .= (top -/- root -/- ghcConfigPath)
+      ] ++
+      if_ cross
+      [ "GHC_PKG"   .= prog_ghc_pkg
+      , "HSC2HS"    .= prog_hsc2hs
+      , "HP2PS_ABS" .= prog_hp2ps
+      , "HPC"       .= prog_hpc
+      , "HADDOCK"   .= prog_haddock
+      , "RUNGHC"    .= prog_runghc
+      ]
+  where
+    if_ :: Bool -> [a] -> [a]
+    if_ True xs = xs
+    if_ False _ = []
+
+    (.=) = (,)
+
+needProgramStage :: Stage -> Package -> Action ()
+needProgramStage s p = relativePathStage s p >>= need . (:[])
+
+-- | Get relative path for the given program in the given stage.
+relativePathStage :: Stage -> Package -> Action FilePath
+relativePathStage s p = programPath =<< programContext s p
+
+absolutePathStage :: Stage -> Package -> Action FilePath
+absolutePathStage s p =
+    relativePathStage s p >>= make_absolute
+  where
+    make_absolute rel_path = do
+      abs_path <- liftIO (makeAbsolute rel_path)
+      fixAbsolutePathOnWindows abs_path
 
 -- | Given a test compiler and a hadrian dependency (target), check if we
 -- can build the target with the compiler

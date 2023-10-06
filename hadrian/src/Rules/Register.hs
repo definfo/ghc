@@ -12,7 +12,7 @@ import Oracles.Setting
 import Hadrian.BuildPath
 import Hadrian.Expression
 import Hadrian.Haskell.Cabal
-import Oracles.Flag (platformSupportsGhciObjects)
+import Oracles.Flag (targetSupportsGhciObjects)
 import Packages
 import Rules.Rts
 import Settings
@@ -53,8 +53,9 @@ configurePackageRules = do
           when isGmp $
             need [buildP -/- "include/ghc-gmp.h"]
         when (pkg == text) $ do
-          simdutf <- textWithSIMDUTF <$> flavour
-          when simdutf $ do
+          simdutf <- (textWithSIMDUTF <$> flavour)
+          simdutf' <- simdutf stage
+          when (simdutf') $ do
             -- This is required, otherwise you get Error: hadrian:
             -- Encountered missing or private dependencies:
             -- system-cxx-std-lib ==1.0
@@ -153,7 +154,7 @@ buildConfFinal rs context@Context {..} _conf = do
 
     -- Special package cases (these should ideally be rolled into Cabal).
     when (package == rts) $ do
-        jsTarget <- isJsTarget
+        jsTarget <- isJsTarget stage
 
         -- If Cabal knew about "generated-headers", we could read them from the
         -- 'configuredCabal' information, and just "need" them here.
@@ -304,7 +305,7 @@ libraryTargets :: Bool -> Context -> Action [FilePath]
 libraryTargets includeGhciLib context@Context {..} = do
     libFile  <- pkgLibraryFile     context
     ghciLib  <- pkgGhciLibraryFile context
-    ghciObjsSupported <- platformSupportsGhciObjects
+    ghciObjsSupported <- targetSupportsGhciObjects stage
     ghci     <- if ghciObjsSupported && includeGhciLib && not (wayUnit Dynamic way)
                 then interpretInContext context $ getContextData buildGhciLib
                 else return False

@@ -12,7 +12,6 @@ import Settings.Warnings
 import qualified Context as Context
 import Rules.Libffi (libffiName)
 import qualified Data.Set as Set
-import System.Directory
 import Data.Version.Extra
 
 ghcBuilderArgs :: Args
@@ -33,6 +32,7 @@ toolArgs = do
 compileAndLinkHs :: Args
 compileAndLinkHs = (builder (Ghc CompileHs) ||^ builder (Ghc LinkHs)) ? do
     ways <- getLibraryWays
+    stage <- getStage
     useColor <- shakeColor <$> expr getShakeOptions
     let hasVanilla = elem vanilla ways
         hasDynamic = elem dynamic ways
@@ -44,7 +44,7 @@ compileAndLinkHs = (builder (Ghc CompileHs) ||^ builder (Ghc LinkHs)) ? do
               -- #18672.
               arg "-fdiagnostics-color=never"
             , (hasVanilla && hasDynamic) ? builder (Ghc CompileHs) ?
-              platformSupportsSharedLibs ? way vanilla ?
+              targetSupportsSharedLibs stage ? way vanilla ?
               arg "-dynamic-too"
             , commonGhcArgs
             , ghcLinkArgs
@@ -94,6 +94,7 @@ ghcLinkArgs = builder (Ghc LinkHs) ? do
     libDirs <- getContextData extraLibDirs
     fmwks   <- getContextData frameworks
     way     <- getWay
+    st      <- getStage
 
     -- Relative path from the output (rpath $ORIGIN).
     originPath <- dropFileName <$> getOutput
@@ -105,8 +106,8 @@ ghcLinkArgs = builder (Ghc LinkHs) ? do
     libffiName' <- libffiName
     debugged <- buildingCompilerStage' . ghcDebugged =<< expr flavour
 
-    osxTarget <- expr isOsxTarget
-    winTarget <- expr isWinTarget
+    osxTarget <- expr (isOsxTarget st)
+    winTarget <- expr (isWinTarget st)
 
     let
         dynamic = Dynamic `wayUnit` way
@@ -144,7 +145,7 @@ ghcLinkArgs = builder (Ghc LinkHs) ? do
                 [ arg "-dynamic"
                 -- TODO what about windows?
                 , isLibrary pkg ? pure [ "-shared", "-dynload", "deploy" ]
-                , notStage0 ? targetSupportsRPaths ? mconcat
+                , notStage0 ? staged targetSupportsRPaths ? mconcat
                       [ arg ("-optl-Wl,-rpath," ++ rpath)
                       , isProgram pkg ? arg ("-optl-Wl,-rpath," ++ bindistRpath)
                       -- The darwin and Windows linkers don't support/require the -zorigin option
