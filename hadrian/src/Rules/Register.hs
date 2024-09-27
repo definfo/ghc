@@ -54,8 +54,7 @@ configurePackageRules = do
             need [buildP -/- "include/ghc-gmp.h"]
         when (pkg == text) $ do
           simdutf <- (textWithSIMDUTF <$> flavour)
-          simdutf' <- simdutf stage
-          when (simdutf') $ do
+          when (simdutf stage) $ do
             -- This is required, otherwise you get Error: hadrian:
             -- Encountered missing or private dependencies:
             -- system-cxx-std-lib ==1.0
