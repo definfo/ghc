@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-hadrian=$(cd hadrian; cabal new-exec which hadrian; cd ..)
+hadrian=$(cd hadrian; cabal new-exec --verbose=0 which hadrian; cd ..)
 all_settings=$($hadrian autocomplete --complete-setting="$@" --quiet)
 
 complete -W "$all_settings" hadrian/build
